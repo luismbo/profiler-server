@@ -25,11 +25,24 @@ These endpoints are for the management page:
   (`asc` or `desc`), `search`, `limit` and `offset`.
 - `PATCH /profile/:profileToken` with `{"isKept": true}` prevents a profile from
   expiring.
+- `/access-tokens` lists (`GET`), creates (`POST`) and revokes
+  (`DELETE /access-tokens/:id`) the user's access tokens.
 - `/admin/*` is for administrators only. See `src/self-hosted/admin-routes.ts`.
 
 It trusts the `X-Forwarded-User`, `X-Forwarded-Preferred-Username`,
 `X-Forwarded-Email` and `X-Forwarded-Groups` headers, so **it must only be
 reachable through an authenticating proxy** such as oauth2-proxy.
+
+Scripts can use an access token in an `Authorization: Bearer` header instead.
+The proxy must let these requests through without a session, but **has to remove
+the `X-Forwarded-*` headers above from them**. These tokens allow uploading, and
+with the `full` scope also reading profiles, and listing and deleting the user's
+own. They never give access to `/admin`. They stop working when their owner
+doesn't log in for 90 days, as that's when we learn about groups.
+
+When less than `LOW_DISK_PERCENT` (10 by default, 0 to disable) of the storage
+is free, the server logs a warning every day. If `ALERT_WEBHOOK_URL` is set, it
+also posts `{"text": "..."}` there. `PUBLIC_URL` is used for the link in it.
 
 The Kubernetes manifests are in the `deploy` directory of the profiler
 repository.

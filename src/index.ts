@@ -11,6 +11,7 @@ import { createApp } from './app';
 import { config } from './config';
 import { getLogger } from './log';
 import { closePool, migrateDatabase } from './self-hosted/database';
+import { scheduleDiskSpaceCheck } from './self-hosted/disk-space';
 import { scheduleExpiry } from './self-hosted/expiry';
 import { FilesystemStorage } from './self-hosted/filesystem-storage';
 
@@ -40,14 +41,16 @@ async function start() {
     await migrateDatabaseWhenReady();
   }
 
-  const stopExpiry = config.selfHosted ? scheduleExpiry() : null;
+  const stopTasks = config.selfHosted
+    ? [scheduleExpiry(), scheduleDiskSpaceCheck()]
+    : [];
   const server = app.listen(config.httpPort);
   log.info('server_started', { port: (server.address() as AddressInfo).port });
 
   function gracefulExit() {
     log.info('server_exit', 'Received exit request. Closing app...');
 
-    stopExpiry?.();
+    stopTasks.forEach((stop) => stop());
     server.close((err) => {
       if (err) {
         log.error('server_exit_error', err);

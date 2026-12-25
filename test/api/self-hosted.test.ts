@@ -83,7 +83,8 @@ describeWithDatabase('self-hosted mode', () => {
   beforeEach(async () => {
     jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     await pool.query(`
-      TRUNCATE users, profiles, profile_views, audit_log, allowed_groups;
+      TRUNCATE users, profiles, profile_views, audit_log, allowed_groups,
+        access_tokens;
       UPDATE settings SET default_quota_mb = 1, expiry_days = 180;
       INSERT INTO allowed_groups VALUES ('developers')`);
     for (const dir of ['profiles', 'tmp']) {
@@ -367,7 +368,11 @@ describeWithDatabase('self-hosted mode', () => {
       userCount: 2,
       profileCount: 1,
       usedBytes: PAYLOAD.length,
-      disk: { freeBytes: expect.any(Number), totalBytes: expect.any(Number) },
+      disk: {
+        freeBytes: expect.any(Number),
+        totalBytes: expect.any(Number),
+        isLow: expect.any(Boolean),
+      },
       settings: { defaultQuotaMb: 1, expiryDays: 180 },
       groups: [{ name: 'developers', quotaMb: null }],
       adminGroups: ['admins'],
@@ -552,6 +557,138 @@ describeWithDatabase('self-hosted mode', () => {
     await settings({ defaultQuotaMb: 1 }).expect(400);
     await settings([]).expect(400);
     await getJson('/admin/expiry-preview', ADMIN).expect(400);
+  });
+
+  async function createToken(
+    user: Record<string, string>,
+    scope: 'upload' | 'full'
+  ) {
+    const { body } = await send('post', '/access-tokens', user, {
+      name: 'CI',
+      scope,
+      days: 30,
+    }).expect(200);
+    return { Authorization: `Bearer ${body.token}` };
+  }
+
+  it('lets scripts upload with an access token', async () => {
+    const token = await createToken(ALICE, 'upload');
+    const { body } = await post(token).send(PAYLOAD).expect(200);
+    expect(body).toEqual({
+      token: expect.any(String),
+      path: `/public/${body.token}/`,
+    });
+    expect((await getRow(body.token)).owner_id).toBe('alice-id');
+
+    // Nothing else is possible.
+    await get(body.token, token).expect(403);
+    await del(body.token, token).expect(403);
+    await getJson('/me', token).expect(403);
+    await getJson('/my-profiles', token).expect(403);
+  });
+
+  it('limits what full access tokens can do', async () => {
+    const own = await publish(ADMIN);
+    const other = await publish(ALICE);
+    const token = await createToken(ADMIN, 'full');
+    await get(own, token).expect(200);
+    await get(other, token).expect(200);
+    expect((await getJson('/me', token).expect(200)).body.isAdmin).toBe(false);
+    expect((await getJson('/my-profiles', token)).body.total).toBe(1);
+
+    await del(other, token).expect(403);
+    await del(own, token).expect(200);
+    await getJson('/admin/overview', token).expect(403);
+    await getJson('/admin/users', token).expect(403);
+    await getJson('/access-tokens', token).expect(403);
+    await send('post', '/access-tokens', token, {
+      name: 'a',
+      scope: 'full',
+      days: 1,
+    }).expect(403);
+    expect((await getAudit()).map((entry: any) => entry.action)).toEqual([
+      'profile.delete',
+      'profile.open',
+      'token.create',
+    ]);
+  });
+
+  it('refuses access tokens that are not valid anymore', async () => {
+    const token = await createToken(ALICE, 'full');
+    const expectStatus = (status: number) =>
+      getJson('/me', token).expect(status);
+    await expectStatus(200);
+
+    await getJson('/me', { Authorization: 'Bearer profiler_a' }).expect(401);
+    await getJson('/me', { Authorization: 'Basic YTpi' }).expect(401);
+    await getJson('/me', { ...token, ...BOB }).expect(400);
+
+    await pool.query('UPDATE users SET is_blocked = true');
+    await expectStatus(403);
+    await pool.query('UPDATE users SET is_blocked = false');
+
+    await pool.query('DELETE FROM allowed_groups');
+    await expectStatus(403);
+    await pool.query("INSERT INTO allowed_groups VALUES ('developers')");
+
+    // Using the token doesn't count as logging in.
+    await pool.query(
+      "UPDATE users SET last_seen_at = now() - interval '89 days'"
+    );
+    await expectStatus(200);
+    await pool.query(
+      "UPDATE users SET last_seen_at = last_seen_at - interval '2 days'"
+    );
+    await expectStatus(401);
+    await getJson('/me', ALICE).expect(200);
+    await expectStatus(200);
+
+    await pool.query('UPDATE access_tokens SET expires_at = now()');
+    await expectStatus(401);
+  });
+
+  it('lists and revokes access tokens', async () => {
+    const token = await createToken(ALICE, 'full');
+    const { body } = await getJson('/access-tokens', ALICE).expect(200);
+    expect(body).toEqual({
+      total: 1,
+      items: [
+        {
+          id: expect.any(String),
+          name: 'CI',
+          scope: 'full',
+          createdAt: expect.any(String),
+          expiresAt: expect.any(String),
+          lastUsedAt: null,
+        },
+      ],
+    });
+    const { rows } = await pool.query('SELECT * FROM access_tokens');
+    expect(JSON.stringify(rows)).not.toContain(token.Authorization.slice(7));
+
+    const url = `/access-tokens/${body.items[0].id}`;
+    await send('delete', url, BOB).expect(404);
+    await getJson('/me', token).expect(200);
+    await send('delete', url, ALICE).expect(204);
+    await getJson('/me', token).expect(401);
+  });
+
+  it('validates new access tokens', async () => {
+    const create = (body: object) =>
+      send('post', '/access-tokens', ALICE, {
+        name: 'a',
+        scope: 'full',
+        days: 1,
+        ...body,
+      });
+    await create({ name: ' ' }).expect(400);
+    await create({ scope: 'admin' }).expect(400);
+    await create({ days: 0 }).expect(400);
+    await create({ days: 366 }).expect(400);
+    const responses = await Promise.all(
+      Array.from({ length: 23 }, () => create({}))
+    );
+    expect(responses.filter(({ status }) => status === 200).length).toBe(20);
   });
 
   it('answers 404 for tokens that do not look like tokens', async () => {

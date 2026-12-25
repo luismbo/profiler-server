@@ -22,7 +22,9 @@ export type AuditAction =
   | 'user.transfer'
   | 'group.update'
   | 'group.remove'
-  | 'settings.update';
+  | 'settings.update'
+  | 'token.create'
+  | 'token.revoke';
 
 export async function logAction(
   client: Pool | PoolClient,

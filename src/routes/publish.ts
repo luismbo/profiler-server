@@ -160,6 +160,12 @@ export function publishRoutes() {
       throw error;
     }
 
+    if (config.selfHosted && ctx.state.user.usesToken) {
+      // This is easier to use from scripts.
+      ctx.body = { token: profileToken, path: `/public/${profileToken}/` };
+      return;
+    }
+
     const jwtToken = Jwt.generateToken({ profileToken });
 
     ctx.body = jwtToken;

@@ -9,12 +9,29 @@ import body from 'koa-json-body';
 
 import { config } from '../config';
 import { getLogger } from '../log';
-import { AccessDeniedError, NotFoundError } from '../utils/errors';
+import {
+  AccessDeniedError,
+  BadRequestError,
+  NotFoundError,
+} from '../utils/errors';
+import {
+  MAX_TOKEN_DAYS,
+  TOKEN_SCOPES,
+  createAccessToken,
+  listAccessTokens,
+  revokeAccessToken,
+} from './access-tokens';
 import { logAction } from './audit';
 import type { User } from './auth';
 import { getPool } from './database';
 import { FilesystemStorage } from './filesystem-storage';
-import { getBody, getPageOptions, parseBoolean } from './params';
+import {
+  getBody,
+  getPageOptions,
+  parseBoolean,
+  parseInteger,
+  parseString,
+} from './params';
 import {
   PROFILE_SORTS,
   deleteProfile,
@@ -47,7 +64,7 @@ export function readProfileRoutes() {
       const user: User = ctx.state.user;
       try {
         const isNewView = await recordView(profileToken, user.id);
-        if (isNewView && user.isAdmin && ownerId !== user.id) {
+        if (isNewView && user.isAudited && ownerId !== user.id) {
           await logAction(getPool(), user, 'profile.open', {
             token: profileToken,
           });
@@ -113,6 +130,41 @@ export function manageRoutes() {
     const isKept = parseBoolean(getBody(ctx).isKept, 'isKept');
     await checkOwnership(ctx.params.profileToken, ctx.state.user);
     await setProfileKept(ctx.params.profileToken, isKept);
+    ctx.status = 204;
+  });
+
+  router.get('/access-tokens', async (ctx) => {
+    ctx.set('Cache-Control', 'no-store');
+    ctx.body = await listAccessTokens(ctx.state.user.id);
+  });
+
+  router.post('/access-tokens', body(), async (ctx) => {
+    const { name, scope, days } = getBody(ctx);
+    const parsedScope = TOKEN_SCOPES.find((other) => other === scope);
+    const parsedDays = parseInteger(days, 'days');
+    if (!parsedScope) {
+      throw new BadRequestError(
+        `'scope' has to be one of: ${TOKEN_SCOPES.join(', ')}.`
+      );
+    }
+    if (parsedDays < 1 || parsedDays > MAX_TOKEN_DAYS) {
+      throw new BadRequestError(
+        `Access tokens can last between 1 and ${MAX_TOKEN_DAYS} days.`
+      );
+    }
+    ctx.set('Cache-Control', 'no-store');
+    ctx.body = {
+      token: await createAccessToken(
+        ctx.state.user,
+        parseString(name, 'name').slice(0, 100),
+        parsedScope,
+        parsedDays
+      ),
+    };
+  });
+
+  router.delete('/access-tokens/:id', async (ctx) => {
+    await revokeAccessToken(ctx.state.user, ctx.params.id);
     ctx.status = 204;
   });
 

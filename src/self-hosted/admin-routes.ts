@@ -4,7 +4,6 @@
 
 // The routes of the administration page.
 
-import fs from 'fs';
 import Router from '@koa/router';
 import type { Context } from 'koa';
 import body from 'koa-json-body';
@@ -13,6 +12,7 @@ import { config } from '../config';
 import { AccessDeniedError, BadRequestError } from '../utils/errors';
 import type { User } from './auth';
 import { listAuditLog } from './audit';
+import { getDiskSpace } from './disk-space';
 import {
   getBody,
   getPageOptions,
@@ -61,14 +61,11 @@ export function adminRoutes() {
       getTotalUsage(),
       getSettings(),
       listAllowedGroups(),
-      fs.promises.statfs(config.storagePath),
+      getDiskSpace(),
     ]);
     ctx.body = {
       ...usage,
-      disk: {
-        freeBytes: disk.bavail * disk.bsize,
-        totalBytes: disk.blocks * disk.bsize,
-      },
+      disk,
       settings,
       groups,
       adminGroups: config.adminGroups,

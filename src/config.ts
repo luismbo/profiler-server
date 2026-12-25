@@ -90,6 +90,25 @@ function loadConfig() {
       default: 180,
       env: 'EXPIRY_DAYS',
     },
+    lowDiskPercent: {
+      doc: 'Self-hosting only: warn administrators when less than this percentage of the storage is free. 0 disables this.',
+      format: 'nat',
+      default: 10,
+      env: 'LOW_DISK_PERCENT',
+    },
+    alertWebhookUrl: {
+      doc: 'Self-hosting only: where to post alerts, as JSON objects with a "text" property.',
+      format: String,
+      default: '',
+      env: 'ALERT_WEBHOOK_URL',
+      sensitive: true,
+    },
+    publicUrl: {
+      doc: 'Self-hosting only: the address of this instance, for the links in alerts.',
+      format: String,
+      default: '',
+      env: 'PUBLIC_URL',
+    },
     adminGroups: {
       doc: 'Self-hosting only: the groups that can manage this instance, separated by commas.',
       format: Array,
@@ -152,6 +171,9 @@ type Config = Readonly<{
   allowedGroups: ReadonlyArray<string>;
   defaultQuotaMb: number;
   expiryDays: number;
+  lowDiskPercent: number;
+  alertWebhookUrl: string;
+  publicUrl: string;
   adminGroups: ReadonlyArray<string>;
 }>;
 

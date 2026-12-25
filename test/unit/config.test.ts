@@ -20,6 +20,9 @@ describe('config.js', () => {
       allowedGroups: [],
       defaultQuotaMb: 5120,
       expiryDays: 180,
+      lowDiskPercent: 10,
+      alertWebhookUrl: '',
+      publicUrl: '',
       adminGroups: [],
     });
     expect(loadConfig()).toEqual({
@@ -35,6 +38,9 @@ describe('config.js', () => {
       allowedGroups: [],
       defaultQuotaMb: 5120,
       expiryDays: 180,
+      lowDiskPercent: 10,
+      alertWebhookUrl: '',
+      publicUrl: '',
       adminGroups: [],
     });
   });

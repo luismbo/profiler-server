@@ -77,6 +77,20 @@ const MIGRATIONS: ReadonlyArray<string> = [
   -- Kept profiles don't expire.
   ALTER TABLE profiles ADD COLUMN is_kept boolean NOT NULL DEFAULT false;
   `,
+  `
+  CREATE TABLE access_tokens (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id text NOT NULL REFERENCES users (id),
+    name text NOT NULL,
+    -- The token itself isn't stored.
+    hash bytea NOT NULL UNIQUE,
+    scope text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    last_used_at timestamptz
+  );
+  CREATE INDEX access_tokens_user_id ON access_tokens (user_id);
+  `,
 ];
 
 // An arbitrary number that identifies our advisory lock.
