@@ -19,6 +19,7 @@ describe('config.js', () => {
       databaseUrl: '',
       allowedGroups: [],
       defaultQuotaMb: 5120,
+      expiryDays: 180,
       adminGroups: [],
     });
     expect(loadConfig()).toEqual({
@@ -33,6 +34,7 @@ describe('config.js', () => {
       databaseUrl: '',
       allowedGroups: [],
       defaultQuotaMb: 5120,
+      expiryDays: 180,
       adminGroups: [],
     });
   });

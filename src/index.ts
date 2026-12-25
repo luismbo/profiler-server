@@ -11,6 +11,7 @@ import { createApp } from './app';
 import { config } from './config';
 import { getLogger } from './log';
 import { closePool, migrateDatabase } from './self-hosted/database';
+import { scheduleExpiry } from './self-hosted/expiry';
 import { FilesystemStorage } from './self-hosted/filesystem-storage';
 
 const log = getLogger('index');
@@ -35,19 +36,18 @@ async function migrateDatabaseWhenReady() {
 
 async function start() {
   if (config.selfHosted) {
-    if (!config.allowedGroups.length) {
-      log.warn('no_allowed_groups', 'ALLOWED_GROUPS is empty.');
-    }
     await new FilesystemStorage(config.storagePath).initialize();
     await migrateDatabaseWhenReady();
   }
 
+  const stopExpiry = config.selfHosted ? scheduleExpiry() : null;
   const server = app.listen(config.httpPort);
   log.info('server_started', { port: (server.address() as AddressInfo).port });
 
   function gracefulExit() {
     log.info('server_exit', 'Received exit request. Closing app...');
 
+    stopExpiry?.();
     server.close((err) => {
       if (err) {
         log.error('server_exit_error', err);

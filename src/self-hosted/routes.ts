@@ -5,24 +5,26 @@
 // The routes that replace the public service's ones when self-hosting.
 
 import Router from '@koa/router';
+import body from 'koa-json-body';
 
 import { config } from '../config';
 import { getLogger } from '../log';
-import {
-  AccessDeniedError,
-  BadRequestError,
-  NotFoundError,
-} from '../utils/errors';
+import { AccessDeniedError, NotFoundError } from '../utils/errors';
+import { logAction } from './audit';
 import type { User } from './auth';
+import { getPool } from './database';
 import { FilesystemStorage } from './filesystem-storage';
+import { getBody, getPageOptions, parseBoolean } from './params';
 import {
-  deleteProfileRow,
+  PROFILE_SORTS,
+  deleteProfile,
   getProfileOwnerId,
   getUsage,
-  isProfileSort,
   listProfiles,
   recordView,
+  setProfileKept,
 } from './profiles';
+import { getSettings } from './settings';
 
 /**
  * This serves the profile data, which the public service leaves to Google Cloud
@@ -35,7 +37,8 @@ export function readProfileRoutes() {
   router.get('/profile/:profileToken', async (ctx) => {
     const { profileToken } = ctx.params;
     const storage = new FilesystemStorage(config.storagePath);
-    if ((await getProfileOwnerId(profileToken)) === null) {
+    const ownerId = await getProfileOwnerId(profileToken);
+    if (ownerId === null) {
       throw new NotFoundError('This profile does not exist.');
     }
     const { stream, size } = await storage.openFile(profileToken);
@@ -43,7 +46,12 @@ export function readProfileRoutes() {
     if (ctx.method === 'GET') {
       const user: User = ctx.state.user;
       try {
-        await recordView(profileToken, user.id);
+        const isNewView = await recordView(profileToken, user.id);
+        if (isNewView && user.isAdmin && ownerId !== user.id) {
+          await logAction(getPool(), user, 'profile.open', {
+            token: profileToken,
+          });
+        }
       } catch (error) {
         // This isn't worth preventing the user from seeing the profile.
         log.error('record_view_error', String(error));
@@ -84,37 +92,44 @@ export function manageRoutes() {
 
   router.get('/me', async (ctx) => {
     const { id, username, isAdmin }: User = ctx.state.user;
+    const [usage, { expiryDays }] = await Promise.all([
+      getUsage(id),
+      getSettings(),
+    ]);
     ctx.set('Cache-Control', 'no-store');
-    ctx.body = { username, isAdmin, ...(await getUsage(id)) };
+    ctx.body = { username, isAdmin, expiryDays, ...usage };
   });
 
   router.get('/my-profiles', async (ctx) => {
     const user: User = ctx.state.user;
-    const params = ctx.URL.searchParams;
-    const sort = params.get('sort') ?? 'created';
-    const limit = Number(params.get('limit') ?? 50);
-    const offset = Number(params.get('offset') ?? 0);
-    if (!isProfileSort(sort)) {
-      throw new BadRequestError(`Profiles can't be sorted by '${sort}'.`);
-    }
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-      throw new BadRequestError('The limit must be between 1 and 200.');
-    }
-    if (!Number.isSafeInteger(offset) || offset < 0) {
-      throw new BadRequestError('The offset is invalid.');
-    }
     ctx.set('Cache-Control', 'no-store');
-    ctx.body = await listProfiles({
-      ownerId: user.id,
-      search: (params.get('search') ?? '').replaceAll('\0', ''),
-      sort,
-      descending: params.get('order') !== 'asc',
-      limit,
-      offset,
-    });
+    ctx.body = await listProfiles(
+      user.id,
+      getPageOptions(ctx, PROFILE_SORTS, 'created')
+    );
+  });
+
+  router.patch('/profile/:profileToken', body(), async (ctx) => {
+    const isKept = parseBoolean(getBody(ctx).isKept, 'isKept');
+    await checkOwnership(ctx.params.profileToken, ctx.state.user);
+    await setProfileKept(ctx.params.profileToken, isKept);
+    ctx.status = 204;
   });
 
   return router;
+}
+
+/**
+ * Throws unless the user can change this profile.
+ */
+async function checkOwnership(profileToken: string, user: User) {
+  const ownerId = await getProfileOwnerId(profileToken);
+  if (ownerId === null) {
+    throw new NotFoundError('That profile was most likely already deleted.');
+  }
+  if (ownerId !== user.id && !user.isAdmin) {
+    throw new AccessDeniedError('You can only change your own profiles.');
+  }
 }
 
 export function deleteProfileRoutes() {
@@ -123,19 +138,8 @@ export function deleteProfileRoutes() {
   router.delete('/profile/:profileToken', async (ctx) => {
     const { profileToken } = ctx.params;
     const user: User = ctx.state.user;
-
-    const ownerId = await getProfileOwnerId(profileToken);
-    if (ownerId === null) {
-      throw new NotFoundError('That profile was most likely already deleted.');
-    }
-    if (ownerId !== user.id && !user.isAdmin) {
-      throw new AccessDeniedError('You can only delete your own profiles.');
-    }
-
-    // Delete the file first: if this fails the user can try again, whereas a
-    // file without a row would take space forever.
-    await new FilesystemStorage(config.storagePath).deleteFile(profileToken);
-    await deleteProfileRow(profileToken, user);
+    await checkOwnership(profileToken, user);
+    await deleteProfile(profileToken, user, 'profile.delete');
     ctx.body = 'Profile successfully deleted.';
   });
 

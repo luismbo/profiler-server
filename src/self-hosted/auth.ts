@@ -10,6 +10,7 @@ import type { Context } from 'koa';
 
 import { config } from '../config';
 import { getPool } from './database';
+import { isAnyGroupAllowed } from './settings';
 import { AccessDeniedError, UnauthenticatedError } from '../utils/errors';
 
 export type User = Readonly<{
@@ -45,7 +46,7 @@ export async function authenticate(ctx: Context, next: () => Promise<void>) {
     .filter(Boolean);
 
   const isAdmin = groups.some((group) => config.adminGroups.includes(group));
-  if (!isAdmin && !groups.some((g) => config.allowedGroups.includes(g))) {
+  if (!isAdmin && !(await isAnyGroupAllowed(groups))) {
     throw new AccessDeniedError(
       'Your account is not in a group that is allowed to use this service.'
     );

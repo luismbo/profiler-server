@@ -11,6 +11,7 @@ import { cspReportRoutes } from './cspReport';
 import { profileRoutes } from './profile';
 import { shortenRoutes } from './shorten';
 import { config } from '../config';
+import { adminRoutes } from '../self-hosted/admin-routes';
 import { authenticate } from '../self-hosted/auth';
 import {
   deleteProfileRoutes,
@@ -68,6 +69,7 @@ function configureSelfHostedRoutes(app: Koa) {
   const publish = publishRoutes();
   const deleteProfile = deleteProfileRoutes();
   const manage = manageRoutes();
+  const admin = adminRoutes();
 
   app.use(authenticate);
   // The frontend reads profiles as if they were static files, without the
@@ -75,6 +77,7 @@ function configureSelfHostedRoutes(app: Koa) {
   app.use(read.routes());
   app.use(versioning(1));
   app.use(publish.routes()).use(publish.allowedMethods());
+  app.use(admin.routes()).use(admin.allowedMethods());
   app.use(manage.routes()).use(manage.allowedMethods());
   app.use(deleteProfile.routes()).use(deleteProfile.allowedMethods());
 }

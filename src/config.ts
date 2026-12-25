@@ -73,16 +73,22 @@ function loadConfig() {
       env: 'DATABASE_URL',
     },
     allowedGroups: {
-      doc: 'Self-hosting only: the groups that can use this instance, separated by commas.',
+      doc: 'Self-hosting only: the initial value of the groups that can use this instance, separated by commas.',
       format: Array,
       default: [] as string[],
       env: 'ALLOWED_GROUPS',
     },
     defaultQuotaMb: {
-      doc: 'Self-hosting only: the space that the profiles of each user can take, in megabytes (MiB). 0 means unlimited.',
+      doc: 'Self-hosting only: the initial value of the space that the profiles of each user can take, in megabytes (MiB). 0 means unlimited.',
       format: 'nat',
       default: 5120,
       env: 'DEFAULT_QUOTA_MB',
+    },
+    expiryDays: {
+      doc: 'Self-hosting only: the initial value of the number of days after which profiles that nobody views are deleted. 0 means never.',
+      format: 'nat',
+      default: 180,
+      env: 'EXPIRY_DAYS',
     },
     adminGroups: {
       doc: 'Self-hosting only: the groups that can manage this instance, separated by commas.',
@@ -145,6 +151,7 @@ type Config = Readonly<{
   databaseUrl: string;
   allowedGroups: ReadonlyArray<string>;
   defaultQuotaMb: number;
+  expiryDays: number;
   adminGroups: ReadonlyArray<string>;
 }>;
 

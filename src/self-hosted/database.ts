@@ -5,7 +5,7 @@
 // The database holds everything we know about users and profiles, except the
 // profile data itself.
 
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 
 import { config } from '../config';
 import { getLogger } from '../log';
@@ -56,6 +56,27 @@ const MIGRATIONS: ReadonlyArray<string> = [
     details jsonb NOT NULL
   );
   `,
+  `
+  -- This has a single row. All the quotas are in MiB, and 0 means unlimited.
+  CREATE TABLE settings (
+    id boolean PRIMARY KEY DEFAULT true CHECK (id),
+    default_quota_mb integer NOT NULL,
+    -- Profiles that nobody viewed for this long are deleted. 0 means never.
+    expiry_days integer NOT NULL
+  );
+
+  CREATE TABLE allowed_groups (
+    name text PRIMARY KEY,
+    -- NULL means the default quota.
+    quota_mb integer
+  );
+
+  -- NULL means the quota of the user's groups.
+  ALTER TABLE users ADD COLUMN quota_mb integer;
+
+  -- Kept profiles don't expire.
+  ALTER TABLE profiles ADD COLUMN is_kept boolean NOT NULL DEFAULT false;
+  `,
 ];
 
 // An arbitrary number that identifies our advisory lock.
@@ -86,11 +107,26 @@ export async function closePool(): Promise<void> {
   await pool?.end();
 }
 
-export async function migrateDatabase(): Promise<void> {
-  const log = getLogger('self-hosted.database');
+export async function withTransaction<T>(
+  callback: (client: PoolClient) => Promise<T>
+): Promise<T> {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
+    const result = await callback(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function migrateDatabase(): Promise<void> {
+  const log = getLogger('self-hosted.database');
+  await withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK_ID]);
     await client.query(
       'CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)'
@@ -103,11 +139,18 @@ export async function migrateDatabase(): Promise<void> {
       await client.query('INSERT INTO schema_migrations VALUES ($1)', [i + 1]);
       log.info('migrated', `Migrated the database to version ${i + 1}.`);
     }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
+
+    // The configuration only provides the initial settings.
+    const { rowCount } = await client.query(
+      `INSERT INTO settings (default_quota_mb, expiry_days) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
+      [config.defaultQuotaMb, config.expiryDays]
+    );
+    if (rowCount) {
+      await client.query(
+        'INSERT INTO allowed_groups (name) SELECT DISTINCT unnest($1::text[])',
+        [config.allowedGroups]
+      );
+    }
+  });
 }

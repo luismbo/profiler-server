@@ -82,7 +82,10 @@ describeWithDatabase('self-hosted mode', () => {
 
   beforeEach(async () => {
     jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    await pool.query('TRUNCATE users, profiles, profile_views, audit_log');
+    await pool.query(`
+      TRUNCATE users, profiles, profile_views, audit_log, allowed_groups;
+      UPDATE settings SET default_quota_mb = 1, expiry_days = 180;
+      INSERT INTO allowed_groups VALUES ('developers')`);
     for (const dir of ['profiles', 'tmp']) {
       fs.rmSync(path.join(storagePath, dir), { recursive: true });
       fs.mkdirSync(path.join(storagePath, dir));
@@ -216,7 +219,7 @@ describeWithDatabase('self-hosted mode', () => {
       {
         actor_username: 'admin@example.org',
         action: 'profile.delete',
-        details: { token: token2, owner_id: 'alice-id' },
+        details: { token: token2, owner: 'alice' },
       },
     ]);
   });
@@ -233,6 +236,7 @@ describeWithDatabase('self-hosted mode', () => {
     expect(body).toEqual({
       username: 'alice',
       isAdmin: false,
+      expiryDays: 180,
       profileCount: 2,
       usedBytes: 2 * PAYLOAD.length,
       quotaBytes: 1024 * 1024,
@@ -255,7 +259,7 @@ describeWithDatabase('self-hosted mode', () => {
       const { body } = await getJson(`/my-profiles?${params}`, ALICE).expect(
         200
       );
-      return body.profiles.map((profile: any) => profile.token).join('');
+      return body.items.map((profile: any) => profile.token).join('');
     };
     expect(await list('')).toBe('cba');
     expect(await list('order=asc')).toBe('abc');
@@ -271,15 +275,18 @@ describeWithDatabase('self-hosted mode', () => {
     const { body } = await getJson('/my-profiles?limit=1', ALICE);
     expect(body).toEqual({
       total: 3,
-      profiles: [
+      items: [
         {
           token: 'c',
+          owner: 'alice',
           name: null,
           product: 'Firefox',
           sizeBytes: 20,
           createdAt: '2026-01-03T00:00:00.000Z',
           viewCount: 6,
           lastViewedAt: '2026-02-01T00:00:00.000Z',
+          isKept: false,
+          expiresAt: '2026-07-31T00:00:00.000Z',
         },
       ],
     });
@@ -308,8 +315,243 @@ describeWithDatabase('self-hosted mode', () => {
     // Other users aren't affected, and deleting makes room.
     await post(BOB).send(payload).expect(200);
     const { body } = await getJson('/my-profiles', ALICE);
-    await del(body.profiles[0].token, ALICE).expect(200);
+    await del(body.items[0].token, ALICE).expect(200);
     await post(ALICE).send(payload).expect(200);
+  });
+
+  function send(
+    method: 'put' | 'patch' | 'post' | 'delete',
+    url: string,
+    user: Record<string, string>,
+    body?: object
+  ) {
+    return supertest(server)[method](url).set(user).accept(ACCEPT).send(body);
+  }
+
+  const getAudit = async () =>
+    (await getJson('/admin/audit-log', ADMIN).expect(200)).body.items;
+
+  it('lets users keep their profiles', async () => {
+    const token = await publish(ALICE);
+    const url = `/profile/${token}`;
+    await send('patch', url, BOB, { isKept: true }).expect(403);
+    await send('patch', url, ALICE, { isKept: 'yes' }).expect(400);
+    await send('patch', url, ALICE, { isKept: true }).expect(204);
+    const { body } = await getJson('/my-profiles', ALICE);
+    expect(body.items[0]).toMatchObject({ isKept: true, expiresAt: null });
+  });
+
+  it('only lets administrators use the administration routes', async () => {
+    for (const path of [
+      'overview',
+      'users',
+      'profiles',
+      'audit-log',
+      'expiry-preview?days=1',
+    ]) {
+      await getJson(`/admin/${path}`, ALICE).expect(403);
+      await getJson(`/admin/${path}`, ADMIN).expect(200);
+    }
+    await send('put', '/admin/settings', ALICE, {}).expect(403);
+    await send('put', '/admin/groups', ALICE, {}).expect(403);
+    await send('delete', '/admin/groups?name=developers', ALICE).expect(403);
+    await send('patch', '/admin/users/bob-id', ALICE, {}).expect(403);
+    await send('post', '/admin/users/bob-id/transfer', ALICE, {}).expect(403);
+    await send('delete', '/admin/users/bob-id/profiles', ALICE).expect(403);
+  });
+
+  it('gives an overview', async () => {
+    await publish(ALICE);
+    const { body } = await getJson('/admin/overview', ADMIN).expect(200);
+    expect(body).toEqual({
+      userCount: 2,
+      profileCount: 1,
+      usedBytes: PAYLOAD.length,
+      disk: { freeBytes: expect.any(Number), totalBytes: expect.any(Number) },
+      settings: { defaultQuotaMb: 1, expiryDays: 180 },
+      groups: [{ name: 'developers', quotaMb: null }],
+      adminGroups: ['admins'],
+    });
+  });
+
+  it('changes the allowed groups immediately', async () => {
+    await getJson('/me', OUTSIDER).expect(403);
+    await send('put', '/admin/groups', ADMIN, {
+      name: 'staff',
+      quotaMb: 3,
+    }).expect(204);
+    const { body } = await getJson('/me', OUTSIDER).expect(200);
+    expect(body.quotaBytes).toBe(3 * 1024 * 1024);
+
+    await send('delete', '/admin/groups?name=staff', ADMIN).expect(204);
+    await getJson('/me', OUTSIDER).expect(403);
+    await send('delete', '/admin/groups?name=staff', ADMIN).expect(404);
+    await send('put', '/admin/groups', ADMIN, {
+      name: 'a,b',
+      quotaMb: null,
+    }).expect(400);
+    expect((await getAudit()).map((entry: any) => entry.action)).toEqual([
+      'group.remove',
+      'group.update',
+    ]);
+  });
+
+  it('uses the largest quota of the groups, or the one of the user', async () => {
+    const getQuotaMb = async () => {
+      const { body } = await getJson('/me', ALICE).expect(200);
+      return body.quotaBytes && body.quotaBytes / 1024 / 1024;
+    };
+    const setGroup = (name: string, quotaMb: number | null) =>
+      send('put', '/admin/groups', ADMIN, { name, quotaMb }).expect(204);
+    const setUser = (quotaMb: number | null) =>
+      send('patch', '/admin/users/alice-id', ADMIN, { quotaMb }).expect(204);
+
+    // Alice is in the groups staff and developers. The default is 1.
+    expect(await getQuotaMb()).toBe(1);
+    await setGroup('other', 100);
+    expect(await getQuotaMb()).toBe(1);
+    await setGroup('developers', 5);
+    await setGroup('staff', 3);
+    expect(await getQuotaMb()).toBe(5);
+    await setGroup('staff', 0);
+    expect(await getQuotaMb()).toBe(null);
+    await setUser(2);
+    expect(await getQuotaMb()).toBe(2);
+    await setUser(0);
+    expect(await getQuotaMb()).toBe(null);
+    await setUser(null);
+    await setGroup('staff', null);
+    await setGroup('developers', null);
+    await send('put', '/admin/settings', ADMIN, {
+      defaultQuotaMb: 7,
+      expiryDays: 0,
+    }).expect(204);
+    expect(await getQuotaMb()).toBe(7);
+  });
+
+  it('lists and blocks users', async () => {
+    await publish(ALICE);
+    await getJson('/me', BOB).expect(200);
+    const { body } = await getJson('/admin/users?limit=1', ADMIN).expect(200);
+    expect(body).toEqual({
+      total: 3,
+      items: [
+        {
+          id: 'alice-id',
+          username: 'alice',
+          email: 'alice@example.org',
+          groups: ['staff', 'developers'],
+          isAdmin: false,
+          isBlocked: false,
+          lastSeenAt: expect.any(String),
+          profileCount: 1,
+          usedBytes: PAYLOAD.length,
+          quotaMb: null,
+          quotaBytes: 1024 * 1024,
+        },
+      ],
+    });
+    const search = await getJson('/admin/users?search=BOB@', ADMIN);
+    expect(search.body.total).toBe(1);
+
+    const block = (id: string, isBlocked: boolean) =>
+      send('patch', `/admin/users/${id}`, ADMIN, { isBlocked });
+    await block('bob-id', true).expect(204);
+    await getJson('/me', BOB).expect(403);
+    await block('bob-id', false).expect(204);
+    await getJson('/me', BOB).expect(200);
+    await block('admin-id', true).expect(400);
+    await block('nobody', true).expect(404);
+  });
+
+  it('transfers and deletes the profiles of a user', async () => {
+    const token = await publish(ALICE);
+    await publish(ALICE);
+    await getJson('/me', BOB).expect(200);
+
+    const transfer = (to: string) =>
+      send('post', '/admin/users/alice-id/transfer', ADMIN, { to });
+    await transfer('nobody').expect(404);
+    await transfer('alice-id').expect(400);
+    await transfer('bob-id').expect(200, { count: 2 });
+    expect((await getJson('/my-profiles', ALICE)).body.total).toBe(0);
+    await del(token, ALICE).expect(403);
+
+    const listed = await getJson('/admin/profiles?owner=bob-id', ADMIN);
+    expect(listed.body.total).toBe(2);
+    expect(listed.body.items[0].owner).toBe('bob@example.org');
+    await send('delete', '/admin/users/bob-id/profiles', ADMIN).expect(200, {
+      count: 2,
+    });
+    expect(listFiles('profiles')).toEqual([]);
+  });
+
+  it('logs when administrators open profiles of other users', async () => {
+    const token = await publish(ALICE);
+    await get(token, BOB).expect(200);
+    await get(token, ADMIN).expect(200);
+    await get(token, ADMIN).expect(200);
+    await get(await publish(ADMIN), ADMIN).expect(200);
+    expect(await getAudit()).toEqual([
+      {
+        createdAt: expect.any(String),
+        actor: 'admin@example.org',
+        action: 'profile.open',
+        details: { token },
+      },
+    ]);
+  });
+
+  it('deletes expired profiles', async () => {
+    const [old, viewed, kept, recent] = [
+      await publish(ALICE),
+      await publish(ALICE),
+      await publish(ALICE),
+      await publish(ALICE),
+    ];
+    await pool.query(
+      `UPDATE profiles SET created_at = now() - interval '200 days'
+       WHERE token <> $1`,
+      [recent]
+    );
+    await get(viewed, BOB).expect(200);
+    await send('patch', `/profile/${kept}`, ALICE, { isKept: true }).expect(
+      204
+    );
+
+    const preview = async (days: number) =>
+      (await getJson(`/admin/expiry-preview?days=${days}`, ADMIN)).body;
+    expect(await preview(180)).toEqual({
+      profileCount: 1,
+      sizeBytes: PAYLOAD.length,
+    });
+    expect((await preview(300)).profileCount).toBe(0);
+    expect((await preview(0)).profileCount).toBe(0);
+
+    const { deleteExpiredProfiles } =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('../../src/self-hosted/expiry');
+    await pool.query('UPDATE settings SET expiry_days = 0');
+    expect(await deleteExpiredProfiles()).toBe(0);
+    await pool.query('UPDATE settings SET expiry_days = 180');
+    expect(await deleteExpiredProfiles()).toBe(1);
+    expect(listFiles('profiles').sort()).toEqual([viewed, kept, recent].sort());
+    expect((await getAudit())[0]).toMatchObject({
+      actor: 'system',
+      action: 'profile.expire',
+      details: { token: old, owner: 'alice' },
+    });
+  });
+
+  it('rejects invalid administration requests', async () => {
+    const settings = (body: object) =>
+      send('put', '/admin/settings', ADMIN, body);
+    await settings({ defaultQuotaMb: -1, expiryDays: 1 }).expect(400);
+    await settings({ defaultQuotaMb: 1.5, expiryDays: 1 }).expect(400);
+    await settings({ defaultQuotaMb: 1, expiryDays: 1e6 }).expect(400);
+    await settings({ defaultQuotaMb: 1 }).expect(400);
+    await settings([]).expect(400);
+    await getJson('/admin/expiry-preview', ADMIN).expect(400);
   });
 
   it('answers 404 for tokens that do not look like tokens', async () => {
