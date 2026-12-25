@@ -30,7 +30,7 @@ export async function listUsers(options: PageOptions<UserSort>) {
       `SELECT u.*, ${QUOTA_MB_EXPRESSION} AS effective_quota_mb,
          usage.profile_count, usage.used_bytes
        FROM users u CROSS JOIN settings s CROSS JOIN LATERAL (
-         SELECT count(*) AS profile_count,
+         SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS profile_count,
            coalesce(sum(size_bytes), 0) AS used_bytes
          FROM profiles WHERE owner_id = u.id
        ) usage
@@ -101,7 +101,8 @@ export async function setUserQuota(
 }
 
 /**
- * Gives all the profiles of a user to another one, whatever their quota is.
+ * Gives all the profiles of a user to another one, whatever their quota is. The
+ * ones in the trash stay there.
  */
 export async function transferProfiles(
   fromId: string,
@@ -120,7 +121,7 @@ export async function transferProfiles(
       throw new NotFoundError('This user does not exist.');
     }
     const { rowCount } = await client.query(
-      'UPDATE profiles SET owner_id = $2 WHERE owner_id = $1',
+      'UPDATE profiles SET owner_id = $2 WHERE owner_id = $1 AND deleted_at IS NULL',
       [fromId, toId]
     );
     const count = rowCount ?? 0;

@@ -34,12 +34,15 @@ import {
 } from './params';
 import {
   PROFILE_SORTS,
-  deleteProfile,
+  emptyTrash,
   getProfileOwnerId,
   getUsage,
   listProfiles,
   recordView,
+  purgeProfile,
+  restoreProfile,
   setProfileKept,
+  trashProfile,
 } from './profiles';
 import { getSettings } from './settings';
 
@@ -122,8 +125,37 @@ export function manageRoutes() {
     ctx.set('Cache-Control', 'no-store');
     ctx.body = await listProfiles(
       user.id,
-      getPageOptions(ctx, PROFILE_SORTS, 'created')
+      getPageOptions(ctx, PROFILE_SORTS, 'created'),
+      { isTrash: false }
     );
+  });
+
+  router.get('/trash', async (ctx) => {
+    ctx.set('Cache-Control', 'no-store');
+    ctx.body = await listProfiles(
+      ctx.state.user.id,
+      getPageOptions(ctx, PROFILE_SORTS, 'deleted'),
+      { isTrash: true }
+    );
+  });
+
+  router.delete('/trash', async (ctx) => {
+    const { user } = ctx.state;
+    ctx.body = { count: await emptyTrash(user.id, user) };
+  });
+
+  router.post('/trash/:profileToken/restore', async (ctx) => {
+    const { profileToken } = ctx.params;
+    await checkOwnership(profileToken, ctx.state.user, { isTrash: true });
+    await restoreProfile(profileToken, ctx.state.user);
+    ctx.status = 204;
+  });
+
+  router.delete('/trash/:profileToken', async (ctx) => {
+    const { profileToken } = ctx.params;
+    await checkOwnership(profileToken, ctx.state.user, { isTrash: true });
+    await purgeProfile(profileToken, ctx.state.user);
+    ctx.status = 204;
   });
 
   router.patch('/profile/:profileToken', body(), async (ctx) => {
@@ -174,8 +206,12 @@ export function manageRoutes() {
 /**
  * Throws unless the user can change this profile.
  */
-async function checkOwnership(profileToken: string, user: User) {
-  const ownerId = await getProfileOwnerId(profileToken);
+async function checkOwnership(
+  profileToken: string,
+  user: User,
+  options = { isTrash: false }
+) {
+  const ownerId = await getProfileOwnerId(profileToken, options);
   if (ownerId === null) {
     throw new NotFoundError('That profile was most likely already deleted.');
   }
@@ -191,7 +227,7 @@ export function deleteProfileRoutes() {
     const { profileToken } = ctx.params;
     const user: User = ctx.state.user;
     await checkOwnership(profileToken, user);
-    await deleteProfile(profileToken, user, 'profile.delete');
+    await trashProfile(profileToken, user, 'profile.delete');
     ctx.body = 'Profile successfully deleted.';
   });
 

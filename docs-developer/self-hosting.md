@@ -8,8 +8,10 @@ Instead it:
 - keeps track of users, profiles and views in the PostgreSQL database at
   `DATABASE_URL`,
 - requires users to be in one of the allowed groups or the `ADMIN_GROUPS`,
+- keeps deleted profiles in the trash for 7 days,
 - deletes the profiles that nobody viewed for some time, unless they're kept,
-- limits the space taken by the profiles of each user to a quota. Uploads
+- limits the space taken by the profiles of each user to a quota, including the
+  trash. Uploads
   that don't fit get a 507 error.
 
 `ALLOWED_GROUPS` (separated by commas, like `ADMIN_GROUPS`), `DEFAULT_QUOTA_MB`
@@ -25,6 +27,9 @@ These endpoints are for the management page:
   (`asc` or `desc`), `search`, `limit` and `offset`.
 - `PATCH /profile/:profileToken` with `{"isKept": true}` prevents a profile from
   expiring.
+- `GET /trash` lists the user's deleted profiles, with the same parameters.
+  `POST /trash/:profileToken/restore` restores one, `DELETE /trash/:profileToken`
+  deletes it for good, and `DELETE /trash` does so with all of them.
 - `/access-tokens` lists (`GET`), creates (`POST`) and revokes
   (`DELETE /access-tokens/:id`) the user's access tokens.
 - `/admin/*` is for administrators only. See `src/self-hosted/admin-routes.ts`.

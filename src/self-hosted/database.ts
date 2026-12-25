@@ -91,6 +91,12 @@ const MIGRATIONS: ReadonlyArray<string> = [
   );
   CREATE INDEX access_tokens_user_id ON access_tokens (user_id);
   `,
+  `
+  -- When the profile was moved to the trash, or NULL if it's not there.
+  ALTER TABLE profiles ADD COLUMN deleted_at timestamptz;
+  -- The last time it was moved out of the trash, which delays its expiry.
+  ALTER TABLE profiles ADD COLUMN restored_at timestamptz;
+  `,
 ];
 
 // An arbitrary number that identifies our advisory lock.

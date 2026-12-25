@@ -12,7 +12,7 @@ import { config } from './config';
 import { getLogger } from './log';
 import { closePool, migrateDatabase } from './self-hosted/database';
 import { scheduleDiskSpaceCheck } from './self-hosted/disk-space';
-import { scheduleExpiry } from './self-hosted/expiry';
+import { scheduleCleanUp } from './self-hosted/clean-up';
 import { FilesystemStorage } from './self-hosted/filesystem-storage';
 
 const log = getLogger('index');
@@ -42,7 +42,7 @@ async function start() {
   }
 
   const stopTasks = config.selfHosted
-    ? [scheduleExpiry(), scheduleDiskSpaceCheck()]
+    ? [scheduleCleanUp(), scheduleDiskSpaceCheck()]
     : [];
   const server = app.listen(config.httpPort);
   log.info('server_started', { port: (server.address() as AddressInfo).port });

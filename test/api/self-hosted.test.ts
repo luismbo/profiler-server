@@ -208,7 +208,6 @@ describeWithDatabase('self-hosted mode', () => {
     await del(token, ALICE).expect(200);
     await del(token, ALICE).expect(404);
     await get(token, ALICE).expect(404);
-    expect(listFiles('profiles')).toEqual([]);
 
     const token2 = await publish(ALICE);
     await get(token2, BOB).expect(200);
@@ -238,6 +237,8 @@ describeWithDatabase('self-hosted mode', () => {
       username: 'alice',
       isAdmin: false,
       expiryDays: 180,
+      trashCount: 0,
+      trashBytes: 0,
       profileCount: 2,
       usedBytes: 2 * PAYLOAD.length,
       quotaBytes: 1024 * 1024,
@@ -288,6 +289,8 @@ describeWithDatabase('self-hosted mode', () => {
           lastViewedAt: '2026-02-01T00:00:00.000Z',
           isKept: false,
           expiresAt: '2026-07-31T00:00:00.000Z',
+          deletedAt: null,
+          purgedAt: null,
         },
       ],
     });
@@ -317,6 +320,13 @@ describeWithDatabase('self-hosted mode', () => {
     await post(BOB).send(payload).expect(200);
     const { body } = await getJson('/my-profiles', ALICE);
     await del(body.items[0].token, ALICE).expect(200);
+    // The trash takes space too.
+    await post(ALICE).send(payload).expect(507);
+    await supertest(server)
+      .delete('/trash')
+      .set(ALICE)
+      .accept(ACCEPT)
+      .expect(200, { count: 1 });
     await post(ALICE).send(payload).expect(200);
   });
 
@@ -368,6 +378,8 @@ describeWithDatabase('self-hosted mode', () => {
       userCount: 2,
       profileCount: 1,
       usedBytes: PAYLOAD.length,
+      trashCount: 0,
+      trashBytes: 0,
       disk: {
         freeBytes: expect.any(Number),
         totalBytes: expect.any(Number),
@@ -488,7 +500,11 @@ describeWithDatabase('self-hosted mode', () => {
     await send('delete', '/admin/users/bob-id/profiles', ADMIN).expect(200, {
       count: 2,
     });
-    expect(listFiles('profiles')).toEqual([]);
+    expect((await getJson('/trash', BOB)).body.total).toBe(2);
+    // What's in the trash isn't transferred.
+    await send('post', '/admin/users/bob-id/transfer', ADMIN, {
+      to: 'alice-id',
+    }).expect(200, { count: 0 });
   });
 
   it('logs when administrators open profiles of other users', async () => {
@@ -533,14 +549,15 @@ describeWithDatabase('self-hosted mode', () => {
     expect((await preview(300)).profileCount).toBe(0);
     expect((await preview(0)).profileCount).toBe(0);
 
-    const { deleteExpiredProfiles } =
+    const { cleanUpProfiles } =
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('../../src/self-hosted/expiry');
+      require('../../src/self-hosted/clean-up');
     await pool.query('UPDATE settings SET expiry_days = 0');
-    expect(await deleteExpiredProfiles()).toBe(0);
+    expect((await cleanUpProfiles()).expiredCount).toBe(0);
     await pool.query('UPDATE settings SET expiry_days = 180');
-    expect(await deleteExpiredProfiles()).toBe(1);
-    expect(listFiles('profiles').sort()).toEqual([viewed, kept, recent].sort());
+    expect((await cleanUpProfiles()).expiredCount).toBe(1);
+    const { body } = await getJson('/trash', ALICE);
+    expect(body.items.map((item: any) => item.token)).toEqual([old]);
     expect((await getAudit())[0]).toMatchObject({
       actor: 'system',
       action: 'profile.expire',
@@ -689,6 +706,96 @@ describeWithDatabase('self-hosted mode', () => {
       Array.from({ length: 23 }, () => create({}))
     );
     expect(responses.filter(({ status }) => status === 200).length).toBe(20);
+  });
+
+  it('restores deleted profiles', async () => {
+    const token = await publish(ALICE);
+    await del(token, ALICE).expect(200);
+    await get(token, ALICE).expect(404);
+    await del(token, ALICE).expect(404);
+    await send('patch', `/profile/${token}`, ALICE, { isKept: true }).expect(
+      404
+    );
+    expect((await getJson('/my-profiles', ALICE)).body.total).toBe(0);
+    expect((await getJson('/trash', BOB)).body.total).toBe(0);
+    const { body } = await getJson('/trash', ALICE).expect(200);
+    expect(body.total).toBe(1);
+    const { deletedAt, purgedAt } = body.items[0];
+    expect(Date.parse(purgedAt) - Date.parse(deletedAt)).toBe(7 * 86400 * 1000);
+
+    // It still takes space.
+    expect((await getJson('/me', ALICE)).body).toMatchObject({
+      profileCount: 0,
+      usedBytes: PAYLOAD.length,
+      trashCount: 1,
+      trashBytes: PAYLOAD.length,
+    });
+
+    const url = `/trash/${token}/restore`;
+    await send('post', url, BOB).expect(403);
+    await send('post', url, ALICE).expect(204);
+    await send('post', url, ALICE).expect(404);
+    await get(token, BOB).expect(200);
+  });
+
+  it('deletes profiles of the trash for good', async () => {
+    const [first, second, third, other] = [
+      await publish(ALICE),
+      await publish(ALICE),
+      await publish(ALICE),
+      await publish(BOB),
+    ];
+    const kept = await publish(ALICE);
+    // This is only for profiles in the trash.
+    await send('delete', `/trash/${first}`, ALICE).expect(404);
+    await del(first, ALICE).expect(200);
+    await del(second, ALICE).expect(200);
+    await del(third, ALICE).expect(200);
+    await del(other, BOB).expect(200);
+
+    await send('delete', `/trash/${first}`, BOB).expect(403);
+    const accessToken = await createToken(ALICE, 'full');
+    await send('delete', `/trash/${first}`, accessToken).expect(403);
+    await send('delete', '/trash', accessToken).expect(403);
+    await send('delete', `/trash/${first}`, ALICE).expect(204);
+    expect(listFiles('profiles')).not.toContain(first);
+    await send('delete', '/trash', ALICE).expect(200, { count: 2 });
+    expect(listFiles('profiles').sort()).toEqual([kept, other].sort());
+
+    await getJson('/admin/trash', ALICE).expect(403);
+    await send('delete', '/admin/trash', ALICE).expect(403);
+    expect((await getJson('/admin/trash', ADMIN)).body.total).toBe(1);
+    await send('delete', '/admin/trash', ADMIN).expect(200, { count: 1 });
+    expect(listFiles('profiles')).toEqual([kept]);
+  });
+
+  it('empties the trash after a week', async () => {
+    const [old, recent] = [await publish(ALICE), await publish(ALICE)];
+    await del(old, ALICE).expect(200);
+    await del(recent, ALICE).expect(200);
+    await pool.query(
+      "UPDATE profiles SET deleted_at = now() - interval '8 days' WHERE token = $1",
+      [old]
+    );
+    const { cleanUpProfiles } =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('../../src/self-hosted/clean-up');
+    expect((await cleanUpProfiles()).purgedCount).toBe(1);
+    expect(listFiles('profiles')).toEqual([recent]);
+  });
+
+  it('does not expire restored profiles again right away', async () => {
+    const token = await publish(ALICE);
+    await pool.query(
+      "UPDATE profiles SET created_at = now() - interval '1 year'"
+    );
+    const { cleanUpProfiles } =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('../../src/self-hosted/clean-up');
+    expect((await cleanUpProfiles()).expiredCount).toBe(1);
+    await send('post', `/trash/${token}/restore`, ALICE).expect(204);
+    expect((await cleanUpProfiles()).expiredCount).toBe(0);
+    await get(token, ALICE).expect(200);
   });
 
   it('answers 404 for tokens that do not look like tokens', async () => {

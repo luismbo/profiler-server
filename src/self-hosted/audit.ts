@@ -12,8 +12,12 @@ export type Actor = Readonly<{ id: string; username: string }>;
 export const SYSTEM_ACTOR: Actor = { id: '', username: 'system' };
 
 export type AuditAction =
+  // These two move a profile to the trash.
   | 'profile.delete'
   | 'profile.expire'
+  | 'profile.restore'
+  // It was deleted for good.
+  | 'profile.purge'
   // An administrator opened the profile of somebody else.
   | 'profile.open'
   | 'user.block'

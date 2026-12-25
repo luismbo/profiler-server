@@ -24,9 +24,10 @@ import {
 import {
   PROFILE_SORTS,
   countExpiredProfiles,
-  deleteProfilesOfUser,
+  emptyTrash,
   getTotalUsage,
   listProfiles,
+  trashProfilesOfUser,
 } from './profiles';
 import {
   getSettings,
@@ -150,15 +151,28 @@ export function adminRoutes() {
 
   router.delete('/users/:id/profiles', async (ctx) => {
     ctx.body = {
-      count: await deleteProfilesOfUser(ctx.params.id, ctx.state.user),
+      count: await trashProfilesOfUser(ctx.params.id, ctx.state.user),
     };
   });
 
   router.get('/profiles', async (ctx) => {
     ctx.body = await listProfiles(
       ctx.URL.searchParams.get('owner'),
-      getPageOptions(ctx, PROFILE_SORTS, 'created')
+      getPageOptions(ctx, PROFILE_SORTS, 'created'),
+      { isTrash: false }
     );
+  });
+
+  router.get('/trash', async (ctx) => {
+    ctx.body = await listProfiles(
+      null,
+      getPageOptions(ctx, PROFILE_SORTS, 'deleted'),
+      { isTrash: true }
+    );
+  });
+
+  router.delete('/trash', async (ctx) => {
+    ctx.body = { count: await emptyTrash(null, ctx.state.user) };
   });
 
   router.get('/audit-log', async (ctx) => {
