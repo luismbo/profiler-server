@@ -1,0 +1,113 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// The database holds everything we know about users and profiles, except the
+// profile data itself.
+
+import { Pool } from 'pg';
+
+import { config } from '../config';
+import { getLogger } from '../log';
+
+// Migrations run in order, once each. Never change one that has been deployed,
+// add a new one instead.
+const MIGRATIONS: ReadonlyArray<string> = [
+  `
+  CREATE TABLE users (
+    -- The stable identifier given by the identity provider.
+    id text PRIMARY KEY,
+    username text NOT NULL,
+    email text NOT NULL,
+    -- The LDAP groups seen in the last request.
+    groups text[] NOT NULL,
+    is_blocked boolean NOT NULL DEFAULT false,
+    first_seen_at timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE profiles (
+    token text PRIMARY KEY,
+    owner_id text NOT NULL REFERENCES users (id),
+    name text,
+    product text,
+    -- The compressed size.
+    size_bytes bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    view_count integer NOT NULL DEFAULT 0,
+    last_viewed_at timestamptz
+  );
+  CREATE INDEX profiles_owner_id ON profiles (owner_id);
+
+  CREATE TABLE profile_views (
+    profile_token text NOT NULL REFERENCES profiles (token) ON DELETE CASCADE,
+    user_id text NOT NULL REFERENCES users (id),
+    last_counted_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (profile_token, user_id)
+  );
+
+  -- There are no foreign keys here, as entries outlive what they refer to.
+  CREATE TABLE audit_log (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    actor_id text NOT NULL,
+    actor_username text NOT NULL,
+    action text NOT NULL,
+    details jsonb NOT NULL
+  );
+  `,
+];
+
+// An arbitrary number that identifies our advisory lock.
+const MIGRATION_LOCK_ID = 7242001;
+
+let _pool: Pool | null = null;
+
+export function getPool(): Pool {
+  if (!_pool) {
+    _pool = new Pool({
+      connectionString: config.databaseUrl,
+      connectionTimeoutMillis: 5000,
+    });
+    // Without a listener, losing an idle connection would crash the process.
+    _pool.on('error', (error) => {
+      getLogger('self-hosted.database').error(
+        'connection_error',
+        String(error)
+      );
+    });
+  }
+  return _pool;
+}
+
+export async function closePool(): Promise<void> {
+  const pool = _pool;
+  _pool = null;
+  await pool?.end();
+}
+
+export async function migrateDatabase(): Promise<void> {
+  const log = getLogger('self-hosted.database');
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK_ID]);
+    await client.query(
+      'CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)'
+    );
+    const { rows } = await client.query(
+      'SELECT coalesce(max(version), 0) AS version FROM schema_migrations'
+    );
+    for (let i = rows[0].version; i < MIGRATIONS.length; i++) {
+      await client.query(MIGRATIONS[i]);
+      await client.query('INSERT INTO schema_migrations VALUES ($1)', [i + 1]);
+      log.info('migrated', `Migrated the database to version ${i + 1}.`);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}

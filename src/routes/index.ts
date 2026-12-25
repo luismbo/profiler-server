@@ -10,6 +10,9 @@ import { publishRoutes } from './publish';
 import { cspReportRoutes } from './cspReport';
 import { profileRoutes } from './profile';
 import { shortenRoutes } from './shorten';
+import { config } from '../config';
+import { authenticate } from '../self-hosted/auth';
+import { deleteProfileRoutes, readProfileRoutes } from '../self-hosted/routes';
 
 import { versioning } from '../middlewares';
 
@@ -37,6 +40,11 @@ export function configureRoutes(app: Koa) {
 
   configureTechnicalRoutes(app);
 
+  if (config.selfHosted) {
+    configureSelfHostedRoutes(app);
+    return;
+  }
+
   // Versioning and CORS applies only to API routes, that's why we specify them
   // here. Also we specify the CORS middleware before the Versioning middleware
   // so that versioning doesn't apply to CORS preflight requests.
@@ -47,6 +55,22 @@ export function configureRoutes(app: Koa) {
   app.use(versioning(1));
 
   configureUserFacingRoutes(app);
+}
+
+// There's no CORS here: the frontend has the same origin, and other origins
+// shouldn't be able to use the user's session.
+function configureSelfHostedRoutes(app: Koa) {
+  const read = readProfileRoutes();
+  const publish = publishRoutes();
+  const deleteProfile = deleteProfileRoutes();
+
+  app.use(authenticate);
+  // The frontend reads profiles as if they were static files, without the
+  // versioning header.
+  app.use(read.routes());
+  app.use(versioning(1));
+  app.use(publish.routes()).use(publish.allowedMethods());
+  app.use(deleteProfile.routes()).use(deleteProfile.allowedMethods());
 }
 
 function configureTechnicalRoutes(app: Koa) {

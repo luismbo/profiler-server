@@ -16,6 +16,21 @@ export class ForbiddenError extends Error {
   expose = true; // The message will be exposed to users
 }
 
+// ForbiddenError above has the status 401 for historical reasons. The two
+// following errors are for self-hosted instances, where the difference between
+// "log in again" and "you don't have access" matters.
+export class UnauthenticatedError extends Error {
+  name = 'UnauthenticatedError';
+  status = 401;
+  expose = true; // The message will be exposed to users
+}
+
+export class AccessDeniedError extends Error {
+  name = 'AccessDeniedError';
+  status = 403;
+  expose = true; // The message will be exposed to users
+}
+
 export class NotFoundError extends Error {
   name = 'NotFoundError';
   status = 404;

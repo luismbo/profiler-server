@@ -14,6 +14,11 @@ describe('config.js', () => {
       googleAuthenticationFilePath: '',
       jwtSecret: 'secret',
       bitlyToken: 'FAKE_TOKEN_FOR_TESTS',
+      selfHosted: false,
+      storagePath: '',
+      databaseUrl: '',
+      allowedGroups: [],
+      adminGroups: [],
     });
     expect(loadConfig()).toEqual({
       env: 'test',
@@ -22,6 +27,11 @@ describe('config.js', () => {
       googleAuthenticationFilePath: '',
       jwtSecret: 'secret',
       bitlyToken: 'FAKE_TOKEN_FOR_TESTS',
+      selfHosted: false,
+      storagePath: '',
+      databaseUrl: '',
+      allowedGroups: [],
+      adminGroups: [],
     });
   });
 
@@ -67,5 +77,22 @@ describe('config.js', () => {
       expect.stringContaining('CRITICAL')
     );
     delete process.env.GCS_AUTHENTICATION_PATH;
+  });
+
+  it('requires a storage path and a database when self-hosting', () => {
+    process.env.SELF_HOSTED = 'true';
+    expect(() => loadConfig()).toThrow('STORAGE_PATH and DATABASE_URL');
+    process.env.STORAGE_PATH = '/data';
+    process.env.DATABASE_URL = 'postgres://localhost/profiler';
+    process.env.ALLOWED_GROUPS = 'developers,qa';
+    expect(loadConfig()).toMatchObject({
+      selfHosted: true,
+      allowedGroups: ['developers', 'qa'],
+      adminGroups: [],
+    });
+    delete process.env.SELF_HOSTED;
+    delete process.env.STORAGE_PATH;
+    delete process.env.DATABASE_URL;
+    delete process.env.ALLOWED_GROUPS;
   });
 });

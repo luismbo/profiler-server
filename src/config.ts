@@ -54,6 +54,36 @@ function loadConfig() {
       default: process.env.NODE_ENV === 'test' ? 'FAKE_TOKEN_FOR_TESTS' : '',
       env: 'BITLY_TOKEN',
     },
+    selfHosted: {
+      doc: `Run as a self-hosted instance: profiles are stored in a directory, users come from an authenticating proxy, and a database keeps track of them. See docs-developer/self-hosting.md.`,
+      format: Boolean,
+      default: false,
+      env: 'SELF_HOSTED',
+    },
+    storagePath: {
+      doc: 'Self-hosting only: the directory where profiles are stored.',
+      format: String,
+      default: '',
+      env: 'STORAGE_PATH',
+    },
+    databaseUrl: {
+      doc: 'Self-hosting only: the URL of the PostgreSQL database.',
+      format: String,
+      default: '',
+      env: 'DATABASE_URL',
+    },
+    allowedGroups: {
+      doc: 'Self-hosting only: the groups that can use this instance, separated by commas.',
+      format: Array,
+      default: [] as string[],
+      env: 'ALLOWED_GROUPS',
+    },
+    adminGroups: {
+      doc: 'Self-hosting only: the groups that can manage this instance, separated by commas.',
+      format: Array,
+      default: [] as string[],
+      env: 'ADMIN_GROUPS',
+    },
   });
 
   conf.validate();
@@ -68,6 +98,12 @@ function loadConfig() {
 // This checks if the configured values are valid, and throws otherwise.
 function validateConfigValues(config: Config) {
   const { googleAuthenticationFilePath } = config;
+
+  if (config.selfHosted && !(config.storagePath && config.databaseUrl)) {
+    throw new ConfigurationError(
+      'Self-hosted instances need both STORAGE_PATH and DATABASE_URL.'
+    );
+  }
 
   if (
     googleAuthenticationFilePath &&
@@ -98,6 +134,11 @@ type Config = Readonly<{
   googleAuthenticationFilePath: string;
   jwtSecret: string;
   bitlyToken: string;
+  selfHosted: boolean;
+  storagePath: string;
+  databaseUrl: string;
+  allowedGroups: ReadonlyArray<string>;
+  adminGroups: ReadonlyArray<string>;
 }>;
 
 export const config: Config = loadConfig();

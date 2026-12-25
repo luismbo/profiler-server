@@ -22,7 +22,9 @@ import {
   GunzipWrapper,
 } from '../utils/streams';
 import { encode as toBase32 } from '../utils/base32';
-import { PayloadTooLargeError } from '../utils/errors';
+import { BadRequestError, PayloadTooLargeError } from '../utils/errors';
+import { insertProfile } from '../self-hosted/profiles';
+import { getProfileMetadata } from '../self-hosted/metadata';
 
 const MAX_BODY_LENGTH = 150 * 1024 * 1024; // 150MB
 
@@ -126,10 +128,37 @@ export function publishRoutes() {
     // anymore. The request's destroy should be properly handled by Koa or node.
     ctx.req.pipe(lengthChecker);
 
+    // `pipe` doesn't forward the end of an interrupted request. Without this the
+    // pipelines would wait forever, and keep a partial file around.
+    ctx.req.once('close', () => {
+      if (!ctx.req.complete) {
+        lengthChecker.destroy(new BadRequestError('The upload was aborted.'));
+      }
+    });
+
     // We still wait for the end of both pipelines before moving forward.
     // If there's an error (either expected or unexpected) it will bubble up to
     // Koa which will expose it appropriately to the caller.
-    await Promise.all([pipelinePromise, contentCheckerPromise]);
+    try {
+      await Promise.all([pipelinePromise, contentCheckerPromise]);
+      if (config.selfHosted) {
+        await insertProfile({
+          token: profileToken,
+          ownerId: ctx.state.user.id,
+          sizeBytes: lengthChecker.length,
+          ...getProfileMetadata(ctx),
+        });
+      }
+    } catch (error) {
+      if (config.selfHosted) {
+        // A small payload may already be stored when we find out it's invalid.
+        // Wait for the end of the first pipeline, so that the file can't appear
+        // after we tried to delete it.
+        await pipelinePromise.catch(() => {});
+        await storage.deleteFile(profileToken);
+      }
+      throw error;
+    }
 
     const jwtToken = Jwt.generateToken({ profileToken });
 

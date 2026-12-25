@@ -11,6 +11,7 @@ import { Storage, Bucket } from '@google-cloud/storage';
 import { Writable } from 'stream';
 
 import { getLogger } from '../log';
+import { FilesystemStorage } from '../self-hosted/filesystem-storage';
 
 /**
  * This is the interface we implement for outside consumption. This is very
@@ -91,6 +92,9 @@ type GcsConfig = Readonly<{
   // If the string 'MOCKED' is passed then the mocked service is returned.
   googleAuthenticationFilePath: string;
   gcsBucket: string;
+  // When true, the files are stored in storagePath instead of GCS.
+  selfHosted?: boolean;
+  storagePath?: string;
 }>;
 
 /**
@@ -99,6 +103,10 @@ type GcsConfig = Readonly<{
  */
 export function create(config: GcsConfig): GcsStorage {
   const log = getLogger('logic.gcs.create');
+  if (config.selfHosted && config.storagePath) {
+    return new FilesystemStorage(config.storagePath);
+  }
+
   const googleAuthenticationFilePath = config.googleAuthenticationFilePath;
   if (googleAuthenticationFilePath === 'MOCKED') {
     log.debug('gcs_mocked', 'Returning the mocked Storage backend.');

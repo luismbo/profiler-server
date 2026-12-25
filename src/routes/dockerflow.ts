@@ -12,6 +12,7 @@ import { getLogger } from '../log';
 import { config } from '../config';
 import { create as gcsStorageCreate } from '../logic/gcs';
 import * as BitLy from '../logic/shorten-url';
+import { getPool } from '../self-hosted/database';
 
 export function dockerFlowRoutes() {
   const log = getLogger('routes.dockerflow');
@@ -53,6 +54,15 @@ export function dockerFlowRoutes() {
   // with the status of backing services and application components as a JSON
   // payload."
   router.get('/__heartbeat__', async (ctx) => {
+    if (config.selfHosted) {
+      await Promise.all([
+        gcsStorageCreate(config).ping(),
+        getPool().query('SELECT 1'),
+      ]);
+      ctx.body = 'OK';
+      return;
+    }
+
     // In this heartbeat endpoint, we need to ping 3rd party servers.
     // 1. Google Cloud Storage
     const storage = gcsStorageCreate(config);
