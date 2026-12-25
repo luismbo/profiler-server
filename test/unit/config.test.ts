@@ -18,6 +18,7 @@ describe('config.js', () => {
       storagePath: '',
       databaseUrl: '',
       allowedGroups: [],
+      defaultQuotaMb: 5120,
       adminGroups: [],
     });
     expect(loadConfig()).toEqual({
@@ -31,6 +32,7 @@ describe('config.js', () => {
       storagePath: '',
       databaseUrl: '',
       allowedGroups: [],
+      defaultQuotaMb: 5120,
       adminGroups: [],
     });
   });

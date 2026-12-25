@@ -8,10 +8,21 @@ import Router from '@koa/router';
 
 import { config } from '../config';
 import { getLogger } from '../log';
-import { AccessDeniedError, NotFoundError } from '../utils/errors';
+import {
+  AccessDeniedError,
+  BadRequestError,
+  NotFoundError,
+} from '../utils/errors';
 import type { User } from './auth';
 import { FilesystemStorage } from './filesystem-storage';
-import { deleteProfileRow, getProfileOwnerId, recordView } from './profiles';
+import {
+  deleteProfileRow,
+  getProfileOwnerId,
+  getUsage,
+  isProfileSort,
+  listProfiles,
+  recordView,
+} from './profiles';
 
 /**
  * This serves the profile data, which the public service leaves to Google Cloud
@@ -60,6 +71,47 @@ export function readProfileRoutes() {
     ctx.body = stream;
     // Setting a stream as the body removes the length.
     ctx.length = size;
+  });
+
+  return router;
+}
+
+/**
+ * These are for the management page.
+ */
+export function manageRoutes() {
+  const router = new Router();
+
+  router.get('/me', async (ctx) => {
+    const { id, username, isAdmin }: User = ctx.state.user;
+    ctx.set('Cache-Control', 'no-store');
+    ctx.body = { username, isAdmin, ...(await getUsage(id)) };
+  });
+
+  router.get('/my-profiles', async (ctx) => {
+    const user: User = ctx.state.user;
+    const params = ctx.URL.searchParams;
+    const sort = params.get('sort') ?? 'created';
+    const limit = Number(params.get('limit') ?? 50);
+    const offset = Number(params.get('offset') ?? 0);
+    if (!isProfileSort(sort)) {
+      throw new BadRequestError(`Profiles can't be sorted by '${sort}'.`);
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw new BadRequestError('The limit must be between 1 and 200.');
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new BadRequestError('The offset is invalid.');
+    }
+    ctx.set('Cache-Control', 'no-store');
+    ctx.body = await listProfiles({
+      ownerId: user.id,
+      search: (params.get('search') ?? '').replaceAll('\0', ''),
+      sort,
+      descending: params.get('order') !== 'asc',
+      limit,
+      offset,
+    });
   });
 
   return router;

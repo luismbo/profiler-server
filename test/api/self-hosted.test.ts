@@ -57,6 +57,7 @@ describeWithDatabase('self-hosted mode', () => {
       DATABASE_URL: TEST_DATABASE_URL,
       ALLOWED_GROUPS: 'developers',
       ADMIN_GROUPS: 'admins',
+      DEFAULT_QUOTA_MB: '1',
     });
 
     // The configuration is loaded when importing these modules, so this can't
@@ -218,6 +219,97 @@ describeWithDatabase('self-hosted mode', () => {
         details: { token: token2, owner_id: 'alice-id' },
       },
     ]);
+  });
+
+  function getJson(url: string, user: Record<string, string>) {
+    return supertest(server).get(url).set(user).accept(ACCEPT);
+  }
+
+  it('describes the user and their usage', async () => {
+    await publish(ALICE);
+    await publish(ALICE);
+    await publish(BOB);
+    const { body } = await getJson('/me', ALICE).expect(200);
+    expect(body).toEqual({
+      username: 'alice',
+      isAdmin: false,
+      profileCount: 2,
+      usedBytes: 2 * PAYLOAD.length,
+      quotaBytes: 1024 * 1024,
+    });
+    expect((await getJson('/me', ADMIN)).body.isAdmin).toBe(true);
+  });
+
+  it('lists the profiles of the user', async () => {
+    await publish(BOB);
+    await getJson('/me', ALICE).expect(200);
+    await pool.query(`
+      INSERT INTO profiles
+        (token, owner_id, name, product, size_bytes, created_at, view_count, last_viewed_at)
+      VALUES
+        ('a', 'alice-id', 'Beta', 'Firefox', 30, '2026-01-01Z', 5, '2026-02-02Z'),
+        ('b', 'alice-id', 'alpha 100%', 'Chrome', 10, '2026-01-02Z', 7, NULL),
+        ('c', 'alice-id', NULL, 'Firefox', 20, '2026-01-03Z', 6, '2026-02-01Z')`);
+
+    const list = async (params: string) => {
+      const { body } = await getJson(`/my-profiles?${params}`, ALICE).expect(
+        200
+      );
+      return body.profiles.map((profile: any) => profile.token).join('');
+    };
+    expect(await list('')).toBe('cba');
+    expect(await list('order=asc')).toBe('abc');
+    expect(await list('sort=size')).toBe('acb');
+    expect(await list('sort=views')).toBe('bca');
+    expect(await list('sort=viewed')).toBe('acb');
+    expect(await list('sort=viewed&order=asc')).toBe('cab');
+    expect(await list('sort=name&order=asc')).toBe('bac');
+    expect(await list('search=FIREFOX')).toBe('ca');
+    expect(await list('search=0%25')).toBe('b');
+    expect(await list('limit=1&offset=1')).toBe('b');
+
+    const { body } = await getJson('/my-profiles?limit=1', ALICE);
+    expect(body).toEqual({
+      total: 3,
+      profiles: [
+        {
+          token: 'c',
+          name: null,
+          product: 'Firefox',
+          sizeBytes: 20,
+          createdAt: '2026-01-03T00:00:00.000Z',
+          viewCount: 6,
+          lastViewedAt: '2026-02-01T00:00:00.000Z',
+        },
+      ],
+    });
+  });
+
+  it('rejects invalid listing parameters', async () => {
+    for (const params of ['sort=token', 'limit=0', 'limit=x', 'offset=-1']) {
+      await getJson(`/my-profiles?${params}`, ALICE).expect(400);
+    }
+  });
+
+  it('enforces quotas, even with simultaneous uploads', async () => {
+    // Two of these fit in the quota.
+    const payload = gzipSync(`{"foo": "${'#'.repeat(400 * 1024)}"}`, {
+      level: 0,
+    });
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => post(ALICE).send(payload))
+    );
+    expect(responses.map(({ status }) => status).sort()).toEqual([
+      200, 200, 507, 507, 507,
+    ]);
+    expect(listFiles('profiles')).toHaveLength(2);
+    expect((await getJson('/me', ALICE)).body.profileCount).toBe(2);
+
+    // Other users aren't affected, and deleting makes room.
+    await post(BOB).send(payload).expect(200);
+    const { body } = await getJson('/my-profiles', ALICE);
+    await del(body.profiles[0].token, ALICE).expect(200);
+    await post(ALICE).send(payload).expect(200);
   });
 
   it('answers 404 for tokens that do not look like tokens', async () => {

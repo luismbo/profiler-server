@@ -31,6 +31,12 @@ export class AccessDeniedError extends Error {
   expose = true; // The message will be exposed to users
 }
 
+export class QuotaExceededError extends Error {
+  name = 'QuotaExceededError';
+  status = 507;
+  expose = true; // The message will be exposed to users
+}
+
 export class NotFoundError extends Error {
   name = 'NotFoundError';
   status = 404;

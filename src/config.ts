@@ -78,6 +78,12 @@ function loadConfig() {
       default: [] as string[],
       env: 'ALLOWED_GROUPS',
     },
+    defaultQuotaMb: {
+      doc: 'Self-hosting only: the space that the profiles of each user can take, in megabytes (MiB). 0 means unlimited.',
+      format: 'nat',
+      default: 5120,
+      env: 'DEFAULT_QUOTA_MB',
+    },
     adminGroups: {
       doc: 'Self-hosting only: the groups that can manage this instance, separated by commas.',
       format: Array,
@@ -138,6 +144,7 @@ type Config = Readonly<{
   storagePath: string;
   databaseUrl: string;
   allowedGroups: ReadonlyArray<string>;
+  defaultQuotaMb: number;
   adminGroups: ReadonlyArray<string>;
 }>;
 

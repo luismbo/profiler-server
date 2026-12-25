@@ -12,7 +12,11 @@ import { profileRoutes } from './profile';
 import { shortenRoutes } from './shorten';
 import { config } from '../config';
 import { authenticate } from '../self-hosted/auth';
-import { deleteProfileRoutes, readProfileRoutes } from '../self-hosted/routes';
+import {
+  deleteProfileRoutes,
+  manageRoutes,
+  readProfileRoutes,
+} from '../self-hosted/routes';
 
 import { versioning } from '../middlewares';
 
@@ -63,6 +67,7 @@ function configureSelfHostedRoutes(app: Koa) {
   const read = readProfileRoutes();
   const publish = publishRoutes();
   const deleteProfile = deleteProfileRoutes();
+  const manage = manageRoutes();
 
   app.use(authenticate);
   // The frontend reads profiles as if they were static files, without the
@@ -70,6 +75,7 @@ function configureSelfHostedRoutes(app: Koa) {
   app.use(read.routes());
   app.use(versioning(1));
   app.use(publish.routes()).use(publish.allowedMethods());
+  app.use(manage.routes()).use(manage.allowedMethods());
   app.use(deleteProfile.routes()).use(deleteProfile.allowedMethods());
 }
 
